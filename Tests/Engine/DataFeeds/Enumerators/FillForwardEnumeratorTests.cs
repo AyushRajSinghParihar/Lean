@@ -1228,6 +1228,62 @@ namespace QuantConnect.Tests.Engine.DataFeeds.Enumerators
             fillForwardEnumerator.Dispose();
         }
 
+        // the clocks go back on Sunday 2024/11/03 and forward on Sunday 2024/03/10
+        [TestCase("2024-11-01", "2024-11-08", 0)]
+        [TestCase("2024-11-01", "2024-11-08", 1)]
+        [TestCase("2024-11-02", "2024-11-04", 1)]
+        [TestCase("2024-03-08", "2024-03-15", 0)]
+        [TestCase("2024-03-08", "2024-03-15", 1)]
+        public void FillsForwardOnceADayOverDaylightSavingTimeChangeInDataTimeZone(string start, string end, int periodInDays)
+        {
+            var firstTime = Parse.DateTime(start);
+            var lastTime = Parse.DateTime(end);
+            var data = new[] { firstTime, lastTime }
+                .Select(time => new TradeBar { Time = time, EndTime = time.AddDays(periodInDays), Value = 1 })
+                .ToList();
+            var exchange = new SecurityExchange(SecurityExchangeHours.AlwaysOpen(TimeZones.NewYork));
+
+            using var fillForwardEnumerator = new FillForwardEnumerator(data.GetEnumerator(), exchange, Ref.Create(Time.OneDay), false,
+                firstTime, lastTime.AddDays(periodInDays), Time.OneDay, TimeZones.NewYork, false);
+
+            // the bars in between the two data points, one per day from midnight to midnight
+            var firstEndTime = data[0].EndTime;
+            var expected = Enumerable.Range(0, (lastTime - firstEndTime).Days - (1 - periodInDays))
+                .Select(i => (firstEndTime.AddDays(i), firstEndTime.AddDays(i + 1), true))
+                .Prepend((firstTime, firstEndTime, false))
+                .Append((lastTime, data[1].EndTime, false))
+                .ToList();
+
+            var actual = new List<(DateTime, DateTime, bool)>();
+            // don't loop forever if the enumerator does
+            while (actual.Count <= expected.Count && fillForwardEnumerator.MoveNext())
+            {
+                var current = fillForwardEnumerator.Current;
+                actual.Add((current.Time, current.EndTime, current.IsFillForward));
+            }
+
+            CollectionAssert.AreEqual(expected, actual);
+        }
+
+        [Test]
+        public void FillsForwardOverDaylightSavingTimeChangeUntilSubscriptionEnd()
+        {
+            var firstTime = new DateTime(2024, 11, 1);
+            var data = new List<BaseData> { new TradeBar { Time = firstTime, EndTime = firstTime.AddDays(1), Value = 1 } };
+            var exchange = new SecurityExchange(SecurityExchangeHours.AlwaysOpen(TimeZones.NewYork));
+
+            using var fillForwardEnumerator = new FillForwardEnumerator(data.GetEnumerator(), exchange, Ref.Create(Time.OneDay), false,
+                firstTime, new DateTime(2024, 11, 6), Time.OneDay, TimeZones.NewYork, false);
+
+            var endTimes = new List<DateTime>();
+            while (endTimes.Count <= 5 && fillForwardEnumerator.MoveNext())
+            {
+                endTimes.Add(fillForwardEnumerator.Current.EndTime);
+            }
+
+            CollectionAssert.AreEqual(Enumerable.Range(2, 5).Select(day => new DateTime(2024, 11, day)), endTimes);
+        }
+
         [Test]
         public void HandlesDaylightSavingTimeChange_InfiniteLoop()
         {

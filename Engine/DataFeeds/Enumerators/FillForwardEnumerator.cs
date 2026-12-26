@@ -380,7 +380,7 @@ namespace QuantConnect.Lean.Engine.DataFeeds.Enumerators
                     // a period or resolution
                     period = TimeSpan.Zero;
                 }
-                nextCalculatedEndTimeUtc = nextTimeUtc + period;
+                nextCalculatedEndTimeUtc = AddPeriod(nextTimeUtc, period);
             }
 
             // every bar emitted MUST be of the data resolution.
@@ -429,7 +429,8 @@ namespace QuantConnect.Lean.Engine.DataFeeds.Enumerators
                 // potentialBarEndTime should be calculated in the same way as bar.EndTime, i.e. Time + resolution
                 // round down doesn't make sense for daily data using strict times
                 var startTime = (UseStrictEndTime && item.Period > Time.OneHour) ? item.Start : RoundDown(item.Start, item.Period);
-                var potentialBarEndTime = startTime.ConvertToUtc(Exchange.TimeZone) + item.Period;
+                var startTimeUtc = startTime.ConvertToUtc(Exchange.TimeZone);
+                var potentialBarEndTime = AddPeriod(startTimeUtc, item.Period);
 
                 // to avoid duality it's necessary to compare potentialBarEndTime with
                 // next.EndTime calculated as Time + resolution,
@@ -471,7 +472,11 @@ namespace QuantConnect.Lean.Engine.DataFeeds.Enumerators
                             var marketHours = Exchange.Hours.GetMarketHours(marketHoursDateTime);
                             expectedPeriod = marketHours.MarketDuration;
                         }
-                        fillForward.Time = (potentialBarEndTime - expectedPeriod).ConvertFromUtc(Exchange.TimeZone);
+                        // a bar of the data resolution starts where the potential one does, for days this might not be 24 hours before its end
+                        var fillForwardTimeUtc = !UseStrictEndTime && item.Period == expectedPeriod
+                            ? startTimeUtc
+                            : potentialBarEndTime - expectedPeriod;
+                        fillForward.Time = fillForwardTimeUtc.ConvertFromUtc(Exchange.TimeZone);
                         fillForward.EndTime = potentialBarEndTimeInExchangeTZ;
                         return true;
                     }
@@ -626,6 +631,21 @@ namespace QuantConnect.Lean.Engine.DataFeeds.Enumerators
         private DateTime RoundDown(DateTime value, TimeSpan interval)
         {
             return value.RoundDownInTimeZone(interval, Exchange.TimeZone, _dataTimeZone);
+        }
+
+        /// <summary>
+        /// Adds the period of a bar to its UTC start time.
+        /// Days are added in the data time zone, the one they are rounded down in, because they last 23 or 25 hours when
+        /// daylight saving time starts or ends. Adding 24 hours could end a bar on the day it started, which would then be
+        /// rounded down to the same start time over and over again.
+        /// </summary>
+        private DateTime AddPeriod(DateTime startTimeUtc, TimeSpan period)
+        {
+            if (UseStrictEndTime || period < Time.OneDay)
+            {
+                return startTimeUtc + period;
+            }
+            return (startTimeUtc.ConvertFromUtc(_dataTimeZone) + period).ConvertToUtc(_dataTimeZone);
         }
 
         private CalendarInfo GetDailyCalendar(DateTime localReferenceTime)
